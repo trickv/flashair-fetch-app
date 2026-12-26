@@ -4,7 +4,7 @@ on:
   push:
     branches: [ 'screenshots-*' ]
 permissions:
-  contents: read
+  contents: write  # commits the PNGs back to this temporary branch
 jobs:
   shoot:
     runs-on: macos-26
@@ -72,9 +72,11 @@ jobs:
         xcodebuild test-without-building $COMMON -destination "platform=iOS Simulator,id=$SIM_UDID" | xcbeautify --renderer github-actions
     - if: always()
       run: cat /tmp/card.log; ls -la /tmp/shots
-    - if: always()
-      uses: actions/upload-artifact@v7
-      with:
-        name: shots
-        path: /tmp/shots
-        retention-days: 7
+    - name: Commit the shots to this branch
+      if: always()
+      run: |
+        git checkout -- ios
+        mkdir -p shots && cp /tmp/shots/*.png shots/
+        git add shots
+        git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "chore: screenshot output"
+        git push origin HEAD:${{ github.ref_name }}
