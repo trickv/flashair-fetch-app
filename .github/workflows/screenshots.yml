@@ -1,0 +1,80 @@
+name: App Store screenshots
+# Temporary, branch-only. Drives the real app in a 6.9" simulator against a fake card.
+on:
+  push:
+    branches: [ 'screenshots-*' ]
+permissions:
+  contents: read
+jobs:
+  shoot:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v7
+    - name: Install tools
+      env:
+        HOMEBREW_NO_AUTO_UPDATE: '1'
+      run: |
+        brew install xcodegen
+        python3 -m venv /tmp/venv && /tmp/venv/bin/pip -q install pillow
+    - name: Prepare project
+      working-directory: ios/FlashAirSync
+      run: |
+        # Same defaults as the shipped build; no Wi-Fi join (a simulator has no
+        # radio) and no Sentry events from this run.
+        sed -i '' -e 's/"flashair-mock"/"flashair"/' -e 's#http://localhost:8080"#http://192.168.0.1"#' \
+          -e 's/host.contains("localhost") ||/host.contains("192.168.0.1") ||/' FlashAirSync/Core/Models.swift
+        sed -i '' -e 's/^        SentryDSN: .*/        SentryDSN: ""/' \
+          -e 's/^        - FlashAirSyncTests$/        - FlashAirSyncUITests/' project.yml
+        cat >> project.yml <<'Y'
+
+          FlashAirSyncUITests:
+            type: bundle.ui-testing
+            platform: iOS
+            sources:
+              - path: ../../tools/screenshots/FlashAirSyncUITests
+            dependencies:
+              - target: FlashAirSync
+            settings:
+              base:
+                PRODUCT_BUNDLE_IDENTIFIER: us.v9n.flashair-sync.uitests
+                GENERATE_INFOPLIST_FILE: YES
+                TARGETED_DEVICE_FAMILY: "1"
+                TEST_TARGET_NAME: FlashAirSync
+        Y
+        git diff --stat
+        tail -16 project.yml
+        xcodegen generate
+    - name: Start the fake card on 192.168.0.1
+      run: |
+        sudo ifconfig lo0 alias 192.168.0.1 255.255.255.255
+        sudo nohup /tmp/venv/bin/python tools/screenshots/card.py > /tmp/card.log 2>&1 &
+        sleep 5
+        curl -s 'http://192.168.0.1/command.cgi?op=100&DIR=/DCIM/100__TSB' | head -3
+    - name: Boot simulator
+      run: |
+        set -euo pipefail
+        RT=$(xcrun simctl list runtimes --json | jq -r '[.runtimes[]|select(.isAvailable and .platform=="iOS")]|last|.identifier')
+        UDID=$(xcrun simctl create shots 'iPhone 17 Pro Max' "$RT")
+        echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+        xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b
+        xcrun simctl ui "$UDID" appearance light
+        xcrun simctl status_bar "$UDID" override --time 9:41 --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState charged --batteryLevel 100
+        mkdir -p /tmp/shots && chmod 777 /tmp/shots
+    - name: Shoot
+      working-directory: ios/FlashAirSync
+      run: |
+        set -o pipefail
+        COMMON="-project FlashAirSync.xcodeproj -scheme FlashAirSync -configuration Debug -derivedDataPath build MARKETING_VERSION=0.1.1 CURRENT_PROJECT_VERSION=3"
+        xcodebuild build-for-testing $COMMON -destination "platform=iOS Simulator,id=$SIM_UDID" | xcbeautify --renderer github-actions
+        xcrun simctl install "$SIM_UDID" build/Build/Products/Debug-iphonesimulator/FlashAirSync.app
+        xcrun simctl privacy "$SIM_UDID" grant photos-add us.v9n.flashair-sync
+        xcodebuild test-without-building $COMMON -destination "platform=iOS Simulator,id=$SIM_UDID" | xcbeautify --renderer github-actions
+    - if: always()
+      run: cat /tmp/card.log; ls -la /tmp/shots
+    - if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: shots
+        path: /tmp/shots
+        retention-days: 7
