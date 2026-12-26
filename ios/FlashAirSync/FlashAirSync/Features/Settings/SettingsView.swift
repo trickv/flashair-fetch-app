@@ -58,6 +58,12 @@ struct SettingsView: View {
                 // Privacy / telemetry
                 Section {
                     Toggle("Send Anonymous Telemetry", isOn: telemetryEnabledBinding)
+
+                    // Guideline 5.1.1(i): the privacy policy must be reachable
+                    // from inside the app, not only from the store listing.
+                    Link(destination: URL(string: "https://github.com/trickv/flashair-fetch-app/blob/main/PRIVACY.md")!) {
+                        Label("Privacy Policy", systemImage: "hand.raised")
+                    }
                 } header: {
                     Text("Privacy")
                 } footer: {
